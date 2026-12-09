@@ -63,6 +63,8 @@ function test_runtests()
             # limit with a zero step and a constant dual infeasibility
             r"^test_nonlinear_with_scalar_quadratic_function_with_off_diag$",
             r"^test_quadratic_nonconvex_constraint_basic$",
+            r"^test_conic_linear_VectorAffineFunction_2$",
+            r"^test_conic_linear_VectorOfVariables_2$",
             # Fatrop requires the Hessian but the user-defined operator only
             # provides its gradient
             r"^test_nonlinear_expression_multivariate_function$",

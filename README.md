@@ -67,3 +67,13 @@ so any nonlinear program can be solved but no structure is exploited.
 
 Options are set with `set_attribute(model, name, value)`, for instance
 `set_attribute(model, "max_iter", 100)` or `set_attribute(model, "tol", 1e-6)`.
+
+## Automatic differentiation
+
+The derivatives are computed by the automatic-differentiation backend of
+MathOptInterface's `Nonlinear` submodule, `MOI.Nonlinear.SparseReverseMode()`
+by default. Use another backend with, for instance,
+```julia
+set_attribute(model, MOI.AutomaticDifferentiationBackend(), MOI.Nonlinear.SymbolicMode())
+```
+Fatrop requires the Hessian of the Lagrangian so the backend must provide it.

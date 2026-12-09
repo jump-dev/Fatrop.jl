@@ -65,10 +65,13 @@ end
 
 # Discretized double integrator with bounded control, a nonlinear objective and
 # a nonlinear path constraint
-function _double_integrator(optimizer; N = 20, stage = true)
+function _double_integrator(optimizer; N = 20, stage = true, backend = nothing)
     dt = 0.1
     model = Model(optimizer)
     set_silent(model)
+    if !isnothing(backend)
+        set_attribute(model, MOI.AutomaticDifferentiationBackend(), backend)
+    end
     @variable(model, p[1:(N+1)], start = 0.5)
     @variable(model, v[1:(N+1)])
     @variable(model, -1 <= u[1:N] <= 1)
@@ -107,8 +110,9 @@ function test_double_integrator()
     @test ocp.nu == [3; ones(Int, N - 1); 0]
     @test ocp.nx == [0; fill(2, N)]
     @test ocp.ng == [2; zeros(Int, N - 1); 2]
-    # The bounds on `u` and the constraint on `p[k]^2 + v[k]^2`
-    @test ocp.ng_ineq == [fill(3, N); 1]
+    # The bounds on `u`, merged in one row, and the constraint on
+    # `p[k]^2 + v[k]^2`
+    @test ocp.ng_ineq == [fill(2, N); 1]
     ipopt = _double_integrator(Ipopt.Optimizer; N, stage = false)
     @test termination_status(ipopt) == LOCALLY_SOLVED
     @test objective_value(model) ≈ objective_value(ipopt) rtol = 1e-6
@@ -122,6 +126,59 @@ function test_double_integrator()
             @test dual(c) ≈ dual(d) atol = 1e-4
         end
     end
+    return
+end
+
+function test_symbolic_mode()
+    backend = MOI.Nonlinear.SymbolicMode()
+    model = _double_integrator(Fatrop.Optimizer; backend)
+    @test termination_status(model) == LOCALLY_SOLVED
+    @test get_attribute(model, MOI.AutomaticDifferentiationBackend()) ===
+          backend
+    reference = _double_integrator(Fatrop.Optimizer)
+    @test objective_value(model) ≈ objective_value(reference) rtol = 1e-6
+    for (x, y) in zip(all_variables(model), all_variables(reference))
+        @test value(x) ≈ value(y) atol = 1e-6
+    end
+    return
+end
+
+# A backend whose model is not the default one
+struct _OtherModelBackend <: MOI.Nonlinear.AbstractAutomaticDifferentiation end
+
+MOI.Nonlinear.model(::_OtherModelBackend) = MOI.Utilities.Model{Float64}()
+
+function test_backend_with_other_model()
+    model = Fatrop.Optimizer()
+    MOI.add_variable(model)
+    @test_throws(
+        ErrorException(
+            "The automatic-differentiation backend must be set before " *
+            "adding model data.",
+        ),
+        MOI.set(
+            model,
+            MOI.AutomaticDifferentiationBackend(),
+            _OtherModelBackend(),
+        ),
+    )
+    MOI.empty!(model)
+    MOI.set(model, MOI.AutomaticDifferentiationBackend(), _OtherModelBackend())
+    @test model.model isa MOI.Utilities.Model{Float64}
+    return
+end
+
+function test_delete_start()
+    model = Model(Fatrop.Optimizer)
+    set_silent(model)
+    @variable(model, x, start = 1)
+    @objective(model, Min, (x - 2)^2)
+    optimize!(model)
+    @test !isempty(unsafe_backend(model).variable_primal_start)
+    set_start_value(x, nothing)
+    optimize!(model)
+    @test isempty(unsafe_backend(model).variable_primal_start)
+    @test value(x) ≈ 2
     return
 end
 

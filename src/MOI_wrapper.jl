@@ -3,16 +3,24 @@
 # Use of this source code is governed by an MIT-style license that can be found
 # in the LICENSE.md file or at https://opensource.org/licenses/MIT.
 
-const _MODEL = MOI.Utilities.UniversalFallback{MOI.Utilities.Model{Float64}}
-
 """
     Optimizer()
 
 Create a new Fatrop optimizer. See [`Stage`](@ref) for how to communicate the
 optimal control structure of the problem.
+
+The default automatic-differentiation backend is
+`MOI.Nonlinear.SparseReverseMode()`. Set `MOI.AutomaticDifferentiationBackend()`
+before adding model data if the new backend uses a different model type.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
-    model::_MODEL
+    model::MOI.ModelLike
+    ad_backend::MOI.Nonlinear.AbstractAutomaticDifferentiation
+    stage::Dict{MOI.VariableIndex,Any}
+    variable_primal_start::Dict{MOI.VariableIndex,Float64}
+    # The functions of the equality constraints are needed to detect the
+    # dynamics but the model of the backend may not be able to return them
+    equality_functions::Dict{MOI.ConstraintIndex,MOI.AbstractScalarFunction}
     options::Dict{String,Any}
     silent::Bool
     # Set by `MOI.optimize!`
@@ -25,17 +33,26 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
     # Results in the order of Fatrop's primal vector and equality constraints
     primal::Vector{Float64}
     dual::Vector{Float64}
+    # Value of the rows of the evaluator and of the bounded variables at the
+    # solution
+    constraint_primal::Vector{Float64}
     objective_value::Float64
     solve_time::Float64
     function Optimizer()
+        backend = MOI.Nonlinear.SparseReverseMode()
         return new(
-            MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}()),
+            MOI.Nonlinear.model(backend),
+            backend,
+            Dict{MOI.VariableIndex,Any}(),
+            Dict{MOI.VariableIndex,Float64}(),
+            Dict{MOI.ConstraintIndex,MOI.AbstractScalarFunction}(),
             Dict{String,Any}(),
             false,
             nothing,
             nothing,
             nothing,
             nothing,
+            Float64[],
             Float64[],
             Float64[],
             NaN,
@@ -51,6 +68,7 @@ function _reset_results(model::Optimizer)
     model.exception = nothing
     empty!(model.primal)
     empty!(model.dual)
+    empty!(model.constraint_primal)
     model.objective_value = NaN
     model.solve_time = NaN
     return
@@ -58,6 +76,9 @@ end
 
 function MOI.empty!(model::Optimizer)
     MOI.empty!(model.model)
+    empty!(model.stage)
+    empty!(model.variable_primal_start)
+    empty!(model.equality_functions)
     _reset_results(model)
     return
 end
@@ -66,76 +87,64 @@ MOI.is_empty(model::Optimizer) = MOI.is_empty(model.model)
 
 MOI.get(::Optimizer, ::MOI.SolverName) = "Fatrop"
 
-MOI.supports_incremental_interface(::Optimizer) = false
-
-function _check_attributes(dest, src, index_type, attrs)
-    for attr in attrs
-        if !MOI.supports(dest, attr, index_type...)
-            throw(MOI.UnsupportedAttribute(attr))
-        end
-    end
-    return
+function MOI.supports_incremental_interface(model::Optimizer)
+    return MOI.supports_incremental_interface(model.model)
 end
 
 function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
-    MOI.empty!(dest)
-    # `dest.model` supports any attribute so we need to check the attributes
-    # supported by `dest` here
-    _check_attributes(
-        dest,
-        src,
-        (),
-        MOI.get(src, MOI.ListOfModelAttributesSet()),
-    )
-    _check_attributes(
-        dest,
-        src,
-        (MOI.VariableIndex,),
-        MOI.get(src, MOI.ListOfVariableAttributesSet()),
-    )
-    for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
-        if !MOI.supports_constraint(dest, F, S)
-            throw(MOI.UnsupportedConstraint{F,S}())
-        end
-        _check_attributes(
-            dest,
-            src,
-            (MOI.ConstraintIndex{F,S},),
-            MOI.get(src, MOI.ListOfConstraintAttributesSet{F,S}()),
-        )
-    end
-    return MOI.copy_to(dest.model, src)
+    return MOI.Utilities.default_copy_to(dest, src)
 end
 
-MOI.supports(::Optimizer, ::MOI.ObjectiveSense) = true
-
-function MOI.supports(::Optimizer, ::MOI.ObjectiveFunction{<:_SCALAR_FUNCTIONS})
-    return true
+function MOI.add_variable(model::Optimizer)
+    _reset_results(model)
+    return MOI.add_variable(model.model)
 end
 
 function MOI.supports_constraint(
-    ::Optimizer,
-    ::Type{<:_SCALAR_FUNCTIONS},
-    ::Type{<:_SCALAR_SETS},
+    model::Optimizer,
+    F::Type{<:MOI.AbstractScalarFunction},
+    S::Type{<:_SCALAR_SETS},
 )
-    return true
+    return MOI.supports_constraint(model.model, F, S)
 end
 
-MOI.supports(::Optimizer, ::MOI.Name) = true
+function MOI.add_constraint(
+    model::Optimizer,
+    f::MOI.AbstractScalarFunction,
+    set::_SCALAR_SETS,
+)
+    _reset_results(model)
+    ci = MOI.add_constraint(model.model, f, set)
+    if set isa MOI.EqualTo
+        model.equality_functions[ci] = copy(f)
+    end
+    return ci
+end
 
-MOI.supports(::Optimizer, ::MOI.VariableName, ::Type{MOI.VariableIndex}) = true
+function MOI.supports(model::Optimizer, attr::MOI.ObjectiveSense)
+    return MOI.supports(model.model, attr)
+end
 
 function MOI.supports(
-    ::Optimizer,
-    ::MOI.ConstraintName,
-    ::Type{<:MOI.ConstraintIndex},
+    model::Optimizer,
+    attr::MOI.ObjectiveFunction{<:MOI.AbstractScalarFunction},
 )
-    return true
+    return MOI.supports(model.model, attr)
 end
 
-MOI.supports(::Optimizer, ::Stage, ::Type{MOI.VariableIndex}) = true
+function MOI.set(
+    model::Optimizer,
+    attr::Union{MOI.ObjectiveSense,MOI.ObjectiveFunction},
+    value,
+)
+    _reset_results(model)
+    MOI.set(model.model, attr, value)
+    return
+end
 
-MOI.supports(::Optimizer, ::MOI.UserDefinedFunction) = true
+function MOI.supports(model::Optimizer, attr::MOI.UserDefinedFunction)
+    return MOI.supports(model.model, attr)
+end
 
 function MOI.set(model::Optimizer, attr::MOI.UserDefinedFunction, value)
     MOI.set(model.model, attr, value)
@@ -143,9 +152,42 @@ function MOI.set(model::Optimizer, attr::MOI.UserDefinedFunction, value)
 end
 
 function MOI.get(model::Optimizer, attr::MOI.ListOfSupportedNonlinearOperators)
-    nlp = MOI.Nonlinear.Model()
-    _register_operators(nlp, model.model)
-    return MOI.get(nlp, attr)
+    return MOI.get(model.model, attr)
+end
+
+MOI.supports(::Optimizer, ::MOI.AutomaticDifferentiationBackend) = true
+
+function MOI.get(model::Optimizer, ::MOI.AutomaticDifferentiationBackend)
+    return model.ad_backend
+end
+
+function MOI.set(
+    model::Optimizer,
+    ::MOI.AutomaticDifferentiationBackend,
+    backend::MOI.Nonlinear.AbstractAutomaticDifferentiation,
+)
+    new_model = MOI.Nonlinear.model(backend)
+    # Keep the existing data when the two backends use the same model type.
+    if typeof(new_model) != typeof(model.model)
+        if !MOI.is_empty(model.model)
+            error(
+                "The automatic-differentiation backend must be set before " *
+                "adding model data.",
+            )
+        end
+        model.model = new_model
+    end
+    _reset_results(model)
+    model.ad_backend = backend
+    return
+end
+
+MOI.supports(::Optimizer, ::Stage, ::Type{MOI.VariableIndex}) = true
+
+function MOI.set(model::Optimizer, ::Stage, vi::MOI.VariableIndex, value)
+    MOI.throw_if_not_valid(model, vi)
+    model.stage[vi] = value
+    return
 end
 
 function MOI.supports(
@@ -158,11 +200,16 @@ end
 
 function MOI.set(
     model::Optimizer,
-    attr::Union{Stage,MOI.VariablePrimalStart},
+    ::MOI.VariablePrimalStart,
     vi::MOI.VariableIndex,
-    value,
+    value::Union{Nothing,Real},
 )
-    MOI.set(model.model, attr, vi, value)
+    MOI.throw_if_not_valid(model, vi)
+    if isnothing(value)
+        delete!(model.variable_primal_start, vi)
+    else
+        model.variable_primal_start[vi] = value
+    end
     return
 end
 
@@ -259,8 +306,8 @@ function _get_initial(
         model = _optimizer(user_data)
         for i in 1:n(ocp, k+1)
             vi = ocp.variables[ocp.offsets[k+1]+offset(ocp, k+1)+i]
-            start = MOI.get(model.model, MOI.VariablePrimalStart(), vi)
-            unsafe_store!(ptr, something(start, 0.0), i)
+            start = get(model.variable_primal_start, vi, 0.0)
+            unsafe_store!(ptr, start, i)
         end
     end
 end
@@ -490,7 +537,12 @@ end
 function MOI.optimize!(model::Optimizer)
     start_time = time()
     _reset_results(model)
-    ocp = _OCP(model.model)
+    ocp = _OCP(
+        model.model,
+        model.ad_backend,
+        model.stage,
+        model.equality_functions,
+    )
     model.ocp = ocp
     interface = Ref(_interface(model))
     GC.@preserve model interface begin
@@ -519,11 +571,11 @@ function MOI.optimize!(model::Optimizer)
     if !isnothing(model.exception)
         throw(model.exception)
     end
-    if ocp.has_objective
-        model.objective_value = MOI.eval_objective(ocp.evaluator, model.primal)
-    else
-        model.objective_value = 0.0
+    model.objective_value = _eval_objective(ocp, model.primal)
+    if MOI.get(model.model, MOI.ObjectiveSense()) == MOI.MAX_SENSE
+        model.objective_value = -model.objective_value
     end
+    model.constraint_primal = copy(_eval_g!(ocp, model.primal))
     model.solve_time = time() - start_time
     return
 end
@@ -619,7 +671,17 @@ function MOI.get(
 )
     MOI.check_result_index_bounds(model, attr)
     MOI.throw_if_not_valid(model, vi)
-    return model.primal[model.ocp.position[vi]]
+    # The variables of the model are the columns of the evaluator
+    return model.primal[model.ocp.position[vi.value]]
+end
+
+# Row of `ocp.g` of the constraint
+function _row(model::Optimizer, ci::MOI.ConstraintIndex{MOI.VariableIndex})
+    return model.ocp.bound_row[ci.value]
+end
+
+function _row(model::Optimizer, ci::MOI.ConstraintIndex)
+    return MOI.Utilities.rows(model.model, ci)
 end
 
 function MOI.get(
@@ -629,10 +691,16 @@ function MOI.get(
 )
     MOI.check_result_index_bounds(model, attr)
     MOI.throw_if_not_valid(model, ci)
-    f = MOI.get(model.model, MOI.ConstraintFunction(), ci)
-    return MOI.Utilities.eval_variables(model.model, f) do vi
-        return MOI.get(model, MOI.VariablePrimal(attr.result_index), vi)
+    return model.constraint_primal[_row(model, ci)]
+end
+
+function _dual(model::Optimizer, ci::MOI.ConstraintIndex)
+    r = model.ocp.row_of[_row(model, ci)]
+    if iszero(r)
+        # The constraint is trivially satisfied so it was not given to Fatrop
+        return 0.0
     end
+    return -model.ocp.rows[r].scale * model.dual[r]
 end
 
 function MOI.get(
@@ -642,10 +710,22 @@ function MOI.get(
 )
     MOI.check_result_index_bounds(model, attr)
     MOI.throw_if_not_valid(model, ci)
-    r = get(model.ocp.row_of, ci, nothing)
-    if isnothing(r)
-        # The constraint is trivially satisfied so it was not given to Fatrop
-        return 0.0
-    end
-    return -model.ocp.rows[r].scale * model.dual[r]
+    return _dual(model, ci)
+end
+
+# The `GreaterThan` and `LessThan` constraints of the same variable are a
+# single inequality constraint of Fatrop. Its dual is the dual of the
+# `GreaterThan` constraint if it is nonnegative and the dual of the `LessThan`
+# constraint otherwise.
+_split_dual(::Type{MOI.GreaterThan{Float64}}, dual) = max(0.0, dual)
+_split_dual(::Type{MOI.LessThan{Float64}}, dual) = min(0.0, dual)
+
+function MOI.get(
+    model::Optimizer,
+    attr::MOI.ConstraintDual,
+    ci::MOI.ConstraintIndex{MOI.VariableIndex,S},
+) where {S<:Union{MOI.GreaterThan{Float64},MOI.LessThan{Float64}}}
+    MOI.check_result_index_bounds(model, attr)
+    MOI.throw_if_not_valid(model, ci)
+    return _split_dual(S, _dual(model, ci))
 end

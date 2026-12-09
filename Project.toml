@@ -9,6 +9,6 @@ MathOptInterface = "b8f27783-ece8-5eb3-8dc8-9495eed66fee"
 blasfeo_jll = "6b574d4a-bb57-5a4b-b7e6-1c794c903646"
 
 [compat]
-MathOptInterface = "1.51"
+MathOptInterface = "1.56"
 blasfeo_jll = "0.1.4"
 julia = "1.10"
