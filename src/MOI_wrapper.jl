@@ -535,7 +535,7 @@ function _interface(model::Optimizer)
 end
 
 function MOI.optimize!(model::Optimizer)
-    start_time = time()
+    start_time = time_ns()
     _reset_results(model)
     ocp = _OCP(
         model.model,
@@ -576,7 +576,7 @@ function MOI.optimize!(model::Optimizer)
         model.objective_value = -model.objective_value
     end
     model.constraint_primal = copy(_eval_g!(ocp, model.primal))
-    model.solve_time = time() - start_time
+    model.solve_time = (time_ns() - start_time) / 1e9
     return
 end
 
