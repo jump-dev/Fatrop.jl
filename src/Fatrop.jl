@@ -5,19 +5,11 @@
 
 module Fatrop
 
-import Libdl
+import Fatrop_jll
 import MathOptInterface as MOI
 import blasfeo_jll
 
-# TODO use `fatrop_jll` once it is available in Yggdrasil
-const libfatrop = get(ENV, "JULIA_FATROP_LIBRARY_PATH", "libfatrop")
-
-function __init__()
-    # `libfatrop` depends on `libblasfeo` which it finds only if it is
-    # already loaded.
-    Libdl.dlopen(blasfeo_jll.blasfeo)
-    return
-end
+const libfatrop = Fatrop_jll.libfatrop
 
 include("C_wrapper.jl")
 include("structure.jl")

@@ -15,10 +15,12 @@ except for some files derived from Ipopt which are licensed under the
 
 ## Installation
 
-Fatrop is not available in Yggdrasil yet. Build the shared library `libfatrop`
-with its C interface (`-DBUILD_WITH_C_INTERFACE=ON`) against the BLASFEO of
-`blasfeo_jll` and set the `JULIA_FATROP_LIBRARY_PATH` environment variable to
-its path before loading Fatrop.jl.
+Install Fatrop.jl using the Julia package manager:
+```julia
+import Pkg
+Pkg.add(url = "https://github.com/jump-dev/Fatrop.jl")
+```
+The Fatrop binaries are installed automatically from `Fatrop_jll`.
 
 ## Use with JuMP
 
